@@ -1,0 +1,145 @@
+{
+ "groom": {
+  "frames": [
+   "groom"
+  ],
+  "tail": [
+   "groom_tail_0",
+   "groom_tail_1",
+   "groom_tail_2",
+   "groom_tail_3",
+   "groom_tail_4",
+   "groom_tail_5",
+   "groom_tail_6",
+   "groom_tail_7",
+   "groom_tail_8",
+   "groom_tail_9"
+  ],
+  "tail_pad": 30
+ },
+ "chase": {
+  "frames": [
+   "chase"
+  ],
+  "blink": "chase_blink"
+ },
+ "pounce": {
+  "frames": [
+   "pounce"
+  ],
+  "blink": "pounce_blink"
+ },
+ "sleepy": {
+  "frames": [
+   "sleepy"
+  ]
+ },
+ "scratch": {
+  "frames": [
+   "scratch"
+  ]
+ },
+ "box": {
+  "frames": [
+   "box"
+  ],
+  "blink": "box_blink"
+ },
+ "purr": {
+  "frames": [
+   "purr"
+  ],
+  "tail": [
+   "purr_tail_0",
+   "purr_tail_1",
+   "purr_tail_2",
+   "purr_tail_3",
+   "purr_tail_4",
+   "purr_tail_5",
+   "purr_tail_6",
+   "purr_tail_7",
+   "purr_tail_8",
+   "purr_tail_9"
+  ],
+  "tail_pad": 30
+ },
+ "curious": {
+  "frames": [
+   "curious"
+  ],
+  "blink": "curious_blink",
+  "tail": [
+   "curious_tail_0",
+   "curious_tail_1",
+   "curious_tail_2",
+   "curious_tail_3",
+   "curious_tail_4",
+   "curious_tail_5",
+   "curious_tail_6",
+   "curious_tail_7",
+   "curious_tail_8",
+   "curious_tail_9"
+  ],
+  "tail_pad": 30,
+  "blink_tail": "curious_blink_tail"
+ },
+ "beg": {
+  "frames": [
+   "beg"
+  ],
+  "blink": "beg_blink",
+  "tail": [
+   "beg_tail_0",
+   "beg_tail_1",
+   "beg_tail_2",
+   "beg_tail_3",
+   "beg_tail_4",
+   "beg_tail_5",
+   "beg_tail_6",
+   "beg_tail_7",
+   "beg_tail_8",
+   "beg_tail_9"
+  ],
+  "tail_pad": 30,
+  "blink_tail": "beg_blink_tail"
+ },
+ "butterfly": {
+  "frames": [
+   "butterfly"
+  ]
+ },
+ "sleep": {
+  "frames": [
+   "sleep_0",
+   "sleep_1",
+   "sleep_2",
+   "sleep_3",
+   "sleep_4",
+   "sleep_5"
+  ]
+ },
+ "walk": {
+  "frames": [
+   "walk_0",
+   "walk_1",
+   "walk_2",
+   "walk_3",
+   "walk_4",
+   "walk_5",
+   "walk_6",
+   "walk_7"
+  ],
+  "pad": 30
+ },
+ "run": {
+  "frames": [
+   "run_0",
+   "run_1",
+   "run_2",
+   "run_3",
+   "run_4",
+   "run_5"
+  ],
+  "pad": 30
+ }
+}

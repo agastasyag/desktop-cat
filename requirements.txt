@@ -1,0 +1,9 @@
+# Running the cat
+PySide6>=6.5
+
+# Only needed to rebuild the assets, sounds or README images (tools/)
+numpy>=1.26
+scipy>=1.11
+opencv-python>=4.8
+Pillow>=10.0
+matplotlib>=3.8

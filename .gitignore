@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+
+# per-user state and logs written while the cat runs
+settings.json
+cat_errors.log
+debug_cmd.txt
+*.log
+*.csv
+
+# staging for scheduled commits (local only)
+.scheduled/
