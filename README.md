@@ -83,10 +83,10 @@ Settings (size, calm mode, climbing) are saved to `settings.json` next to `cat.p
 
 | | Average | Peak |
 |---|---|---|
-| CPU, share of the whole PC (12 threads) | 0.43% | 0.91% |
-| CPU, share of one core | 5.2% | 10.9% |
-| Memory in use (working set) | 66 MB | 66 MB |
-| Memory committed (private) | 36 MB | |
+| CPU, share of the whole PC (12 threads) | 0.39% | 0.90% |
+| CPU, share of one core | 4.7% | 10.8% |
+| Memory in use (working set) | 66 MB | 67 MB |
+| Memory committed (private) | 37 MB | |
 
 Measured on a 12-thread laptop at 1920×1080, 125% scaling, over 60 seconds of normal play.
 Run it yourself while the cat is running:
@@ -98,6 +98,7 @@ python tools/plot_usage.py usage.csv docs/usage.png
 
 It stays light because it only ever draws its own small window (about 2.5 cat-heights square), scans
 the window layout 4 times a second rather than every frame, and does no work at all between frames.
+While it's hidden (full-screen app, or **Hide cat**) the simulation pauses completely.
 
 ## How it works
 
@@ -126,6 +127,11 @@ covered by other windows cut away), so the cat can only stand where it looks lik
 per frame, so behaviours compose and can be interrupted cleanly. Movement uses real gravity and
 ballistic jumps; springs add squash, stretch and tilt; pose changes cross-dissolve with timing that
 depends on the kind of move (rising, settling, lying down, turning).
+
+**Built to keep running.** Full-screen detection works per monitor and also catches exclusive
+full-screen games and presentation mode; a mouse release that never arrives (Alt+Tab mid-drag) can't
+glue the cat to the cursor; a cat left off-screen after a monitor change is dropped back in; and any
+error is written to `cat_errors.log` while the cat resets and carries on.
 
 ## Project layout
 
@@ -158,6 +164,8 @@ python tools/make_docs.py docs
 `python cat.pyw --debug` prints behaviour changes to the console. In debug mode the cat also reads one-line
 commands from `debug_cmd.txt` next to `cat.pyw` (for example `state`, `click`, `pet`, `sleep`, `box`,
 `butterfly`, `place 800 300`, `fake 900 600 20 40` to simulate a cursor rubbing the cat).
+If something goes wrong while the cat runs normally, the error goes to `cat_errors.log` and the cat carries on.
+`tools/fswin.py 10` opens a temporary full-screen window to check that the cat and its butterfly hide.
 
 ## License
 

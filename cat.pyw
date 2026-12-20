@@ -25,6 +25,8 @@ dwmapi = ctypes.windll.dwmapi
 kernel32 = ctypes.windll.kernel32
 
 GWL_EXSTYLE = -20
+GWL_STYLE = -16
+WS_CAPTION = 0x00C00000
 WS_EX_TRANSPARENT = 0x20
 WS_EX_TOOLWINDOW = 0x80
 WS_EX_TOPMOST = 0x8
@@ -94,6 +96,25 @@ def set_exstyle(hwnd, add=0, remove=0):
 def make_topmost(hwnd):
     user32.SetWindowPos(hwnd, wintypes.HWND(HWND_TOPMOST), 0, 0, 0, 0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+
+
+shell32 = ctypes.windll.shell32
+
+
+def notification_state():
+    """3 = exclusive full-screen game (D3D), 4 = presentation mode; see SHQueryUserNotificationState."""
+    v = ctypes.c_int(0)
+    try:
+        if shell32.SHQueryUserNotificationState(ctypes.byref(v)) == 0:
+            return v.value
+    except Exception:
+        pass
+    return 0
+
+
+def mouse_button_down():
+    vk = 0x02 if user32.GetSystemMetrics(23) else 0x01     # respect swapped mouse buttons
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
 
 def clamp(v, lo, hi):
@@ -253,11 +274,17 @@ class World:
         best = min(range(len(self.screens)), key=lambda i: min(abs(x - self.screens[i][0]), abs(x - self.screens[i][2])))
         return best
 
-    def floor_at(self, x):
-        for f in self.floors:
-            if f.x1 <= x < f.x2:
-                return f
-        return None
+    def floor_at(self, x, y=None):
+        cands = [f for f in self.floors if f.x1 <= x < f.x2]
+        if len(cands) <= 1:
+            return cands[0] if cands else None
+        if y is None:
+            y = self.cat.y
+        below = [f for f in cands if f.y >= y - 2]
+        return min(below, key=lambda f: f.y) if below else max(cands, key=lambda f: f.y)
+
+    def on_screen(self, x, y):
+        return any(l <= x < r and t <= y < b for (l, t, r, b) in self.screens)
 
     def update(self, dt):
         self.scan_t -= dt
@@ -366,7 +393,7 @@ class World:
                     best = s
         if best:
             return best
-        f = self.floor_at(x)
+        f = self.floor_at(x, y0)
         if f and y1 >= f.y:
             return f
         return None
@@ -380,18 +407,24 @@ class World:
                     best = s
         return best or self.floor_at(x) or (self.floors[0] if self.floors else None)
 
-    def fullscreen_app(self):
+    def fullscreen_rect(self):
+        """Rectangle of the monitor taken over by a full-screen app, or None."""
+        if notification_state() in (3, 4):          # exclusive full-screen game / presentation mode
+            return self.bounds
         hwnd = user32.GetForegroundWindow()
         if not hwnd or window_pid(hwnd) == self.mypid:
-            return False
-        if class_name(hwnd) in ('Progman', 'WorkerW', 'Shell_TrayWnd'):
-            return False
+            return None
+        if class_name(hwnd) in ('Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+            return None
+        style = user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+        if user32.IsZoomed(hwnd) and (style & WS_CAPTION) == WS_CAPTION:
+            return None                              # just a maximised window (e.g. auto-hide taskbar)
         r = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(r))
         for (l, t, rr, b) in self.screens:
             if r.left <= l and r.top <= t and r.right >= rr and r.bottom >= b:
-                return True
-        return False
+                return (l, t, rr, b)
+        return None
 
 
 # ============================================================================ particles
@@ -436,6 +469,8 @@ class Butterfly(QWidget):
         self.fleeing = False
         self.active = False
         self.dir = 1
+        self.age = 0.0
+        self.flee_t = 0.0
 
     def spawn(self, x, y):
         self.x, self.y = x, y
@@ -443,22 +478,50 @@ class Butterfly(QWidget):
         self.fleeing = False
         self.active = True
         self.retarget = 0
+        self.age = 0.0
         self.move(int(x - self.size_px / 2), int(y - self.size_px / 2))
-        self.show()
-        hwnd = int(self.winId())
-        set_exstyle(hwnd, add=WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED)
-        make_topmost(hwnd)
+        self.sync_visibility()
+
+    def despawn(self):
+        self.active = False
+        self.fleeing = False
+        self.hide()
+
+    def sync_visibility(self):
+        """Visible only while it is in play and the cat itself is on screen."""
+        want = self.active and self.cat.shown() and not self.cat.in_fullscreen(self.x, self.y)
+        if want and not self.isVisible():
+            self.show()
+            hwnd = int(self.winId())
+            set_exstyle(hwnd, add=WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED)
+            make_topmost(hwnd)
+        elif not want and self.isVisible():
+            self.hide()
 
     def flee(self):
+        if not self.active or self.fleeing:
+            return
         self.fleeing = True
-        self.tx = self.x + random.choice((-1, 1)) * self.cat.H * 4
-        self.ty = self.y - self.cat.H * 8
+        self.flee_t = 0.0
+        # aim well past the top corner of the screen so it really leaves
+        l, t, r, b = self.cat.world.bounds
+        side = random.choice((-1, 1))
+        self.tx = self.x + side * self.cat.H * 6
+        self.ty = t - self.size_px * 4
 
     def update_fly(self, dt):
         if not self.active:
             return
         self.t += dt
+        self.age += dt
         H = self.cat.H
+        if not self.fleeing and self.age > 50:          # never outstays its welcome
+            self.flee()
+        if self.fleeing:
+            self.flee_t += dt
+            if self.flee_t > 6:
+                self.despawn()
+                return
         self.retarget -= dt
         if not self.fleeing and (self.retarget <= 0 or math.hypot(self.tx - self.x, self.ty - self.y) < H * 0.3):
             # flutter around above the cat, sometimes swooping low
@@ -479,12 +542,13 @@ class Butterfly(QWidget):
         if abs(self.vx) > H * 0.2:
             self.dir = sgn(self.vx)
         self.move(int(self.x - self.size_px / 2), int(self.y - self.size_px / 2))
-        self.update()
         if self.fleeing:
             l, t, r, b = self.cat.world.bounds
             if self.y < t - self.size_px or self.x < l - self.size_px or self.x > r + self.size_px:
-                self.active = False
-                self.hide()
+                self.despawn()
+                return
+        self.sync_visibility()
+        self.update()
 
     def paintEvent(self, e):
         im = self.cat.assets.img.get('butterfly')
@@ -567,7 +631,9 @@ class Cat(QWidget):
         self.pet_cooldown = 0.0
         self.click_through = None
         self.hidden_fs = False
+        self.fs_rect = None
         self.user_hidden = False
+        self.check_t = 0.0
         self.topmost_t = 0.0
         self.fs_t = 0.0
         self.last_t = time.perf_counter()
@@ -609,21 +675,63 @@ class Cat(QWidget):
         self.butterfly.resize(self.butterfly.size_px, self.butterfly.size_px)
 
     # ------------------------------------------------------------------ main loop
+    def shown(self):
+        return not (self.hidden_fs or self.user_hidden)
+
+    def in_fullscreen(self, x, y):
+        r = self.fs_rect
+        return r is not None and r[0] <= x < r[2] and r[1] <= y < r[3]
+
     def tick(self):
+        try:
+            self._tick()
+        except Exception:
+            self.report_error()
+
+    def report_error(self):
+        import traceback
+        now = time.time()
+        if now - getattr(self, '_last_err', 0) < 5:
+            return
+        self._last_err = now
+        msg = traceback.format_exc()
+        log(msg)
+        try:
+            fn = os.path.join(HERE, 'cat_errors.log')
+            if os.path.exists(fn) and os.path.getsize(fn) > 200_000:
+                os.remove(fn)
+            with open(fn, 'a', encoding='utf-8') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + f'[{self.behavior_name}]\n' + msg + '\n')
+        except Exception:
+            pass
+        self.behavior = None          # start over with a fresh behaviour
+
+    def _tick(self):
         t = time.perf_counter()
         dt = min(0.05, t - self.last_t)
         self.last_t = t
-        self.now += dt
-        self.world.update(dt)
 
         self.fs_t -= dt
         if self.fs_t <= 0:
-            self.fs_t = 1.0
-            fs = self.world.fullscreen_app()
+            self.fs_t = 0.5
+            self.world.update_screens()
+            self.fs_rect = self.world.fullscreen_rect()
+            fs = self.in_fullscreen(self.x, self.y - self.H * 0.5)
             if fs != self.hidden_fs:
                 self.hidden_fs = fs
+                log('fullscreen app ->', 'hide' if fs else 'show')
                 self.apply_visibility()
 
+        if not self.shown():
+            # hidden (full-screen app or "Hide cat"): time stands still for the cat and its toy
+            self.butterfly.sync_visibility()
+            if DEBUG:
+                self.debug_poll(dt)
+            return
+
+        self.now += dt
+        self.world.update(dt)
+        self.safety_checks(dt)
         self.read_cursor(dt)
         self.update_mood(dt)
         if self.drag:
@@ -649,6 +757,36 @@ class Cat(QWidget):
             self.topmost_t = 1.5
             if self.isVisible():
                 make_topmost(self.hwnd)
+            if self.butterfly.isVisible():
+                make_topmost(int(self.butterfly.winId()))
+
+    def safety_checks(self, dt):
+        # a mouse release that never reached us (e.g. Alt+Tab mid-drag) must not glue the cat to the cursor
+        if (self.pressing or self.drag) and not getattr(self, '_fake', None) and not mouse_button_down():
+            self._up_t = getattr(self, '_up_t', 0.0) + dt
+            if self._up_t > 0.25:
+                self._up_t = 0.0
+                self.pressing = False
+                if self.drag:
+                    self.end_drag()
+        else:
+            self._up_t = 0.0
+        # the butterfly only stays while the cat is playing with it
+        bf = self.butterfly
+        if bf.active and not bf.fleeing and self.behavior_name != 'butterfly':
+            bf.flee()
+        self.check_t -= dt
+        if self.check_t <= 0:
+            self.check_t = 1.0
+            # monitor unplugged or rearranged: bring the cat back onto a screen
+            if not self.drag and not self.world.on_screen(self.x, self.y - self.H * 0.5) and \
+                    (not self.air or self.y > self.world.bounds[3]):
+                f = min(self.world.floors, key=lambda f: abs((f.x1 + f.x2) / 2 - self.x))
+                self.x = clamp(self.x, f.x1 + self.H, f.x2 - self.H)
+                self.y = f.y - self.H * 4
+                self.vx = self.vy = 0
+                self.air, self.on = True, None
+                log('cat was off-screen, dropped back in')
 
     def debug_poll(self, dt):
         self._dbg_t = getattr(self, '_dbg_t', 0) - dt
@@ -664,7 +802,7 @@ class Cat(QWidget):
             if cmd == 'click':
                 self.on_click()
             elif cmd == 'state':
-                log('state', self.x, self.y, self.on, self.air, self.anim, self.behavior_name)
+                log('state', self.x, self.y, self.on, self.air, self.anim, self.behavior_name, 'bf', self.butterfly.active, self.butterfly.isVisible(), 'fs', self.hidden_fs, self.isVisible())
             elif cmd.startswith('fake'):
                 a = [float(v) for v in cmd.split()[1:]]
                 self._fake = (a + [0, 0])[:4] if len(a) >= 2 else None
@@ -687,13 +825,20 @@ class Cat(QWidget):
             log('debug err', repr(e))
 
     def apply_visibility(self):
-        vis = not (self.hidden_fs or self.user_hidden)
+        vis = self.shown()
         if vis and not self.isVisible():
             self.show()
+            set_exstyle(self.hwnd, add=WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+            self.click_through = None                 # re-apply click-through state
             make_topmost(self.hwnd)
+            self.last_t = time.perf_counter()
         elif not vis and self.isVisible():
             self.hide()
-            self.butterfly.hide()
+            self.pressing = False
+            if self.drag:
+                self.drag = False
+                self.air = True
+        self.butterfly.sync_visibility()
 
     # ------------------------------------------------------------------ input
     def read_cursor(self, dt):
@@ -756,7 +901,7 @@ class Cat(QWidget):
                 self.start_drag()
 
     def mouseReleaseEvent(self, e):
-        if e.button() != Qt.MouseButton.LeftButton:
+        if e.button() != Qt.MouseButton.LeftButton or not self.pressing:
             return
         self.pressing = False
         if self.drag:
@@ -1048,7 +1193,7 @@ class Cat(QWidget):
             if target is not None:
                 target = self.world.refresh(target, tx)
                 if target is None:
-                    self.stop(); return False
+                    self.stop(); yield; return False
             if target is None or target.id == cur.id or (target.hwnd and target.hwnd == cur.hwnd):
                 gx = clamp(tx, cur.x1 + m, cur.x2 - m)
                 if abs(gx - self.x) < 5 and abs(self.vx) < H * 0.3:
@@ -1059,10 +1204,10 @@ class Cat(QWidget):
             lx = clamp(tx, target.x1 + m, target.x2 - m)
             if target.y < cur.y - 4:     # up
                 if cur.y - target.y > self.max_jump_h:
-                    self.stop(); return False
+                    self.stop(); yield; return False
                 take = clamp(lx, cur.x1 + m, cur.x2 - m)
                 if abs(take - lx) > self.max_jump_dx:
-                    self.stop(); return False
+                    self.stop(); yield; return False
                 if abs(take - self.x) > 6 or abs(self.vx) > H * 0.4:
                     self.steer(take, run)
                     yield
@@ -1083,6 +1228,7 @@ class Cat(QWidget):
                     continue
                 yield from self.jump_to(land, target.y, ignore=cur)
         self.stop()
+        yield
         return False
 
     def jump_to(self, tx, ty, ignore=None, crouch=0.18, extra=None):
@@ -1317,7 +1463,8 @@ class Cat(QWidget):
                 yield from self.leap_swat(px, py)
         bf.flee()
         yield from self.wait(0.3, 'sit_curious')
-        while bf.active:
+        give_up = self.now + 7
+        while bf.active and self.now < give_up:
             self.facing = sgn(bf.x - self.x) or self.facing
             yield
         self.say(random.choice(['?', 'mew']))
@@ -1367,7 +1514,12 @@ class Cat(QWidget):
                     yield from self.wait(0.4, 'swat')
                 continue
             target = self.world.surface_under(cx, cy)
-            yield from self.travel(cx, target, run=True, budget=0.35)
+            ok = yield from self.travel(cx, target, run=True, budget=0.35)
+            if not ok and target is not None and self.on is not None and target.id != self.on.id:
+                # can't get up there: wait underneath and stare at it
+                yield from self.travel(cx, self.on, run=True, budget=0.35)
+                self.face_cursor()
+                yield from self.wait(0.3, 'look_up')
             if abs(dx) < self.H * 0.4:
                 self.face_cursor()
                 self.set_anim('sit_beg')
@@ -1449,7 +1601,7 @@ class Cat(QWidget):
     def b_sleep(self, skip_walk=False):
         yield from self.grounded()
         if not skip_walk:
-            floor = self.world.floor_at(self.x)
+            floor = self.world.floor_at(self.x, self.y)
             if self.on is not None and floor is not None and self.on.id != floor.id:
                 yield from self.travel(self.x, floor, budget=12)   # head down to the taskbar
             if self.on is not None:
