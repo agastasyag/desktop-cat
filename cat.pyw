@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QWidget, QMenu, QSystemTrayIcon
 HERE = os.path.dirname(os.path.abspath(__file__))
 FRAMES = os.path.join(HERE, 'assets', 'frames')
 SETTINGS_FILE = os.path.join(HERE, 'settings.json')
+SOUNDS = os.path.join(HERE, 'assets', 'sounds')
 DEBUG = '--debug' in sys.argv
 
 # ============================================================================ Win32
@@ -131,8 +132,16 @@ def log(*a):
 
 
 # ============================================================================ settings
-DEFAULTS = {'size': 'medium', 'calm': False, 'climb': True, 'name': 'Mochi'}
+DEFAULTS = {'size': 'medium', 'calm': False, 'climb': True, 'name': 'Mochi', 'sound': 'soft'}
+VOLUMES = {'off': 0.0, 'soft': 0.45, 'normal': 0.85}
 SIZES = {'tiny': 58, 'small': 72, 'medium': 86, 'large': 110}
+
+# Energy (0-100). A lazy orange cat: it tires in about 10-25 minutes awake, then naps for a long time.
+ENERGY_REFILL = 0.12          # per second asleep: tired (22%) to full in about 11 minutes
+ENERGY_DRAIN_IDLE = 0.05      # per second awake and calm
+ENERGY_DRAIN_PLAY = 0.45      # per second running, jumping or stalking
+NAP_MINUTES = (5, 10)         # every nap lasts at least this long, and until it's fully rested
+SNOOZE_CHANCE = 0.4           # chance it wants "five more minutes" once it's rested
 
 
 def load_settings():
@@ -214,6 +223,109 @@ class Assets:
     def get(self, name):
         im = self.img.get(name)
         return im, self.anchor[group_of(name)], NATIVE.get(group_of(name), 0)
+
+
+# ============================================================================ sound
+class Meows:
+    """Plays the little meow clips in assets/sounds (meow_<kind>.wav), quietly and never on top of each other."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.effects = {}
+        self.last_play = 0.0
+        self.last_name = None
+        try:
+            from PySide6.QtMultimedia import QSoundEffect
+            from PySide6.QtCore import QUrl
+            for fn in sorted(os.listdir(SOUNDS)):
+                if fn.startswith('meow_') and fn.endswith('.wav'):
+                    eff = QSoundEffect()
+                    eff.setSource(QUrl.fromLocalFile(os.path.join(SOUNDS, fn)))
+                    self.effects[fn[5:-4]] = eff
+        except Exception as e:
+            log('sound unavailable, falling back to winsound:', e)
+            self.effects = {}
+        self.files = {fn[5:-4]: os.path.join(SOUNDS, fn) for fn in os.listdir(SOUNDS)
+                      if fn.startswith('meow_') and fn.endswith('.wav')} if os.path.isdir(SOUNDS) else {}
+
+    def play(self, *kinds):
+        vol = VOLUMES.get(self.settings.get('sound', 'soft'), VOLUMES['soft'])
+        now = time.monotonic()
+        if vol <= 0 or now - self.last_play < 0.35:
+            return
+        opts = [k for k in kinds if k in self.files] or list(self.files)
+        if not opts:
+            return
+        if len(opts) > 1 and self.last_name in opts:
+            opts.remove(self.last_name)          # don't repeat the same meow twice in a row
+        name = random.choice(opts)
+        self.last_play, self.last_name = now, name
+        eff = self.effects.get(name)
+        try:
+            if eff is not None:
+                eff.setVolume(vol)
+                eff.play()
+            else:
+                import winsound
+                winsound.PlaySound(self.files[name], winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except Exception as e:
+            log('sound error', e)
+
+
+class Purr:
+    """A looping purr (assets/sounds/purr_loop.wav) that fades in while the cat is petted and fades out after."""
+    FADE_IN, FADE_OUT = 0.5, 0.9      # seconds
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.eff = None
+        self.level = 0.0              # 0..1 fade position
+        self.want = 0.0               # 0..1 target (scaled by the sound setting)
+        fn = os.path.join(SOUNDS, 'purr_loop.wav')
+        if os.path.exists(fn):
+            try:
+                from PySide6.QtMultimedia import QSoundEffect
+                from PySide6.QtCore import QUrl
+                self.eff = QSoundEffect()
+                self.eff.setSource(QUrl.fromLocalFile(fn))
+                self.eff.setLoopCount(-2)          # QSoundEffect.Infinite
+                self.eff.setVolume(0.0)
+            except Exception as e:
+                log('purr unavailable:', e)
+                self.eff = None
+
+    def start(self, strength=1.0):
+        self.want = max(self.want, strength)
+
+    def stop(self):
+        self.want = 0.0
+
+    def silence(self):
+        """Cut it right away (cat hidden, quitting)."""
+        self.want = self.level = 0.0
+        if self.eff is not None and self.eff.isPlaying():
+            self.eff.stop()
+
+    def update(self, dt):
+        if self.eff is None:
+            return
+        vol = VOLUMES.get(self.settings.get('sound', 'soft'), VOLUMES['soft'])
+        target = self.want if vol > 0 else 0.0
+        if self.level < target:
+            self.level = min(target, self.level + dt / self.FADE_IN)
+        elif self.level > target:
+            self.level = max(target, self.level - dt / self.FADE_OUT)
+        if self.level <= 0.0:
+            if self.eff.isPlaying():
+                self.eff.stop()
+            return
+        try:
+            self.eff.setVolume(vol * 0.9 * self.level ** 1.6)    # eased so it swells in gently
+            if not self.eff.isPlaying():
+                self.eff.play()
+        except Exception as e:
+            log('purr error', e)
+            self.eff = None
 
 
 # ============================================================================ physics helpers
@@ -581,6 +693,8 @@ class Cat(QWidget):
 
         self.world = World(self)
         self.butterfly = Butterfly(self)
+        self.meows = Meows(settings)
+        self.purr = Purr(settings)
         self.particles = []
 
         # physical state (feet position in screen pixels)
@@ -627,6 +741,8 @@ class Cat(QWidget):
         self.cursor_last_move = 0.0
         self.wiggle = 0.0
         self.pet_accum = 0.0
+        self.last_rub = -10.0
+        self.purr_until = 0.0
         self.chase_cooldown = 15.0
         self.pet_cooldown = 0.0
         self.click_through = None
@@ -725,6 +841,7 @@ class Cat(QWidget):
         if not self.shown():
             # hidden (full-screen app or "Hide cat"): time stands still for the cat and its toy
             self.butterfly.sync_visibility()
+            self.purr.silence()
             if DEBUG:
                 self.debug_poll(dt)
             return
@@ -734,6 +851,7 @@ class Cat(QWidget):
         self.safety_checks(dt)
         self.read_cursor(dt)
         self.update_mood(dt)
+        self.update_purr(dt)
         if self.drag:
             self.update_drag(dt)
         else:
@@ -802,7 +920,7 @@ class Cat(QWidget):
             if cmd == 'click':
                 self.on_click()
             elif cmd == 'state':
-                log('state', self.x, self.y, self.on, self.air, self.anim, self.behavior_name, 'bf', self.butterfly.active, self.butterfly.isVisible(), 'fs', self.hidden_fs, self.isVisible())
+                log('state', f'energy={self.energy:.1f}', self.x, self.y, self.on, self.air, self.anim, self.behavior_name, 'bf', self.butterfly.active, self.butterfly.isVisible(), 'fs', self.hidden_fs, self.isVisible())
             elif cmd.startswith('fake'):
                 a = [float(v) for v in cmd.split()[1:]]
                 self._fake = (a + [0, 0])[:4] if len(a) >= 2 else None
@@ -811,6 +929,11 @@ class Cat(QWidget):
             elif cmd == 'drop':
                 self.pressing = False; self.drag_hist = [(self.now - 0.05, self.cur_x - 60, self.cur_y - 40), (self.now, self.cur_x, self.cur_y)]
                 self.end_drag()
+            elif cmd == 'sndstat':
+                log('sound', {k: (str(e.status()).split('.')[-1], e.isPlaying(), round(e.volume(), 2))
+                              for k, e in self.meows.effects.items()}, 'last', self.meows.last_name,
+                    'purr', None if self.purr.eff is None else (str(self.purr.eff.status()).split('.')[-1],
+                    self.purr.eff.isPlaying(), round(self.purr.eff.volume(), 3), round(self.purr.level, 2)))
             elif cmd.startswith('place'):              # drop the cat from x, y (for screenshots)
                 x, y = (float(v) for v in cmd.split()[1:3])
                 self.x, self.y, self.vx, self.vy = x, y, 0.0, 0.0
@@ -857,6 +980,8 @@ class Cat(QWidget):
         # petting by rubbing the cursor over the cat
         if self.over_cat(x, y) and not self.pressing:
             self.pet_accum += d
+            if d > 1:
+                self.last_rub = self.now
         self.pet_accum *= math.exp(-dt * 0.8)
         # wiggling the cursor near the cat looks like a toy
         near = math.hypot(x - self.x, y - (self.y - self.H * 0.5)) < self.H * 4.5
@@ -951,28 +1076,42 @@ class Cat(QWidget):
     def on_click(self):
         self.click_times = [t for t in self.click_times if self.now - t < 2.5] + [self.now]
         if self.air:
+            self.meows.play('mi', 'mew')
             return
         if len(self.click_times) >= 5:
             self.click_times = []
+            self.meows.play('grumpy')
             self.interrupt(self.b_annoyed(), 'annoyed')
         elif self.sleeping:
+            self.meows.play('mrrp')
             self.interrupt(self.b_wake(grumpy=True), 'wake')
         elif self.anim == 'box':
+            self.meows.play('mi', 'mew')
             self.interrupt(self.b_leave_box(surprised=True), 'leave box')
         else:
+            self.meows.play('mew', 'meow', 'mi', 'mrrp')
             self.interrupt(self.b_react(), 'react')
 
     # ------------------------------------------------------------------ mood & triggers
     def update_mood(self, dt):
         a = self.cur_anim
         if self.sleeping:
-            self.energy = min(100, self.energy + dt * 1.2)
+            self.energy = min(100, self.energy + dt * ENERGY_REFILL)
         elif a in ('run', 'air', 'stalk', 'run_inplace'):
-            self.energy = max(0, self.energy - dt * 0.55)
+            self.energy = max(0, self.energy - dt * ENERGY_DRAIN_PLAY)
         else:
-            self.energy = max(0, self.energy - dt * 0.05)
+            self.energy = max(0, self.energy - dt * ENERGY_DRAIN_IDLE)
         self.chase_cooldown = max(0, self.chase_cooldown - dt)
         self.pet_cooldown = max(0, self.pet_cooldown - dt)
+
+    def update_purr(self, dt):
+        if self.sleeping and self.now < self.purr_until and self.now - self.last_rub < 0.6:
+            self.purr_until = max(self.purr_until, self.now + 1.5)     # keep purring while you keep stroking
+        if self.drag or self.now >= self.purr_until:
+            self.purr.want = 0.0
+        else:
+            self.purr.want = 0.6 if self.sleeping else 1.0           # sleepy purrs are quieter
+        self.purr.update(dt)
 
     def check_triggers(self):
         if self.drag or self.air:
@@ -983,6 +1122,7 @@ class Cat(QWidget):
             self.pet_cooldown = 6
             if self.sleeping:
                 self.spawn_hearts(2)          # purrs in its sleep
+                self.purr_until = self.now + 4.0
             else:
                 self.interrupt(self.b_pet(), 'pet')
             return
@@ -1030,7 +1170,7 @@ class Cat(QWidget):
             ('scratch', 0.6, self.b_scratch),
             ('stretch', 0.8, self.b_stretch),
             ('yawn', 1.4 if e < 55 else 0.3, self.b_yawn),
-            ('nap', (1.2 if e < 50 else 0.15) * (2 if typing else 1), self.b_sleep),
+            ('nap', (2.0 if e < 50 else 0.4) * (2 if typing else 1), self.b_sleep),    # loves a nap
             ('box', 0.5 * play, self.b_box),
             ('butterfly', 0.55 * play if e > 40 else 0, self.b_butterfly),
             ('chase tail', 0.35 * play if e > 40 else 0, self.b_chase_tail),
@@ -1565,13 +1705,17 @@ class Cat(QWidget):
         self.sleeping = False
         self.spawn_hearts(4)
         self.say('purr~' if random.random() < 0.5 else '♥')
-        end = self.now + 3.2
-        while self.now < end:
+        start = self.now
+        end = start + 3.2
+        # keeps purring as long as you keep stroking it (up to half a minute)
+        while self.now < end or (self.now - self.last_rub < 0.7 and self.now - start < 30):
             self.set_anim('purr')
+            self.purr_until = self.now + 0.25          # kept alive only while this loop runs
             if random.random() < 0.03:
                 self.spawn_hearts(1)
             yield
         if was_sleeping:
+            self.purr_until = self.now + 2.5           # purrs a little longer as it dozes off again
             yield from self.b_sleep(skip_walk=True)
         else:
             yield from self.wait(0.8, 'sit_purr')
@@ -1615,14 +1759,19 @@ class Cat(QWidget):
         self.sleeping = True
         self.set_anim('sleep')
         zt = 0
-        min_end = self.now + random.uniform(25, 45)
+        min_end = self.now + random.uniform(*NAP_MINUTES) * 60
+        snoozed = False
         while self.sleeping:
             zt -= 1 / 60
             if zt <= 0:
                 zt = random.uniform(1.1, 1.8)
                 self.spawn_z()
             if self.now > min_end and self.energy >= 99.5:
-                break
+                if not snoozed and random.random() < SNOOZE_CHANCE:
+                    snoozed = True                                  # just five more minutes...
+                    min_end = self.now + random.uniform(2, 5) * 60
+                else:
+                    break
             yield
         self.sleeping = False
         yield from self.b_wake()
@@ -2020,7 +2169,7 @@ class Cat(QWidget):
             m = QMenu()
         m.clear()
         name = self.settings.get('name', 'Mochi')
-        hdr = m.addAction(f'🐾  {name}  ·  energy {int(self.energy)}%')
+        hdr = m.addAction(f'🐾  {name}  ·  energy {int(self.energy)}%' + ('  ·  napping' if self.sleeping else ''))
         hdr.setEnabled(False)
         m.addSeparator()
         m.addAction('Come here', lambda: self.interrupt(self.b_come(), 'come'))
@@ -2040,6 +2189,14 @@ class Cat(QWidget):
             act.setChecked(self.settings['size'] == nm)
             act.triggered.connect(lambda _=False, n=nm: self.set_size(n))
             grp.addAction(act)
+        snd = m.addMenu('Sounds (meows && purring)')
+        sgrp = QActionGroup(snd)
+        for key, label in (('soft', 'Soft'), ('normal', 'Normal'), ('off', 'Off')):
+            act = snd.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(self.settings.get('sound', 'soft') == key)
+            act.triggered.connect(lambda _=False, k=key: self.set_sound(k))
+            sgrp.addAction(act)
         calm = m.addAction('Calm mode (no chasing or climbing)')
         calm.setCheckable(True); calm.setChecked(self.settings['calm'])
         calm.triggered.connect(lambda v: self.toggle('calm', v))
@@ -2057,6 +2214,12 @@ class Cat(QWidget):
     def show_menu(self, pos):
         self.menu = self.build_menu()
         self.menu.popup(pos)
+
+    def set_sound(self, key):
+        self.settings['sound'] = key
+        save_settings(self.settings)
+        self.meows.last_play = 0
+        self.meows.play('mew')            # a sample at the new volume
 
     def toggle(self, key, v):
         self.settings[key] = bool(v)
